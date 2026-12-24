@@ -4,13 +4,11 @@
  * 把「解析 APK → 安装进运行时 → 落本地元数据 → 生成桌面快捷方式」串成一条流水线。
  */
 const fs = require('fs');
-const os = require('os');
 const path = require('path');
-const crypto = require('crypto');
 const store = require('./store');
 const { t } = require('./i18n');
 const { parseApk } = require('./apk');
-const { ZipFile } = require('./zip');
+const { isBundle, parseBundle } = require('./bundle');
 const { iconToIco, writeShortcut, removeShortcut, safeFileName, shortcutExt } = require('./shortcut');
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -18,6 +16,25 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 /** APK 只有 ARM 原生库（国产 App 绝大多数如此） */
 function isArmOnly(meta) {
   return !!(meta && meta.abis && meta.abis.length && !meta.abis.some((a) => /x86/i.test(a)));
+}
+
+const KNOWN_ABIS = ['x86_64', 'x86', 'arm64-v8a', 'armeabi-v7a', 'armeabi'];
+
+/** 当前运行时支持的 ABI 列表；探测不到返回 null */
+async function runningAbis(client) {
+  try {
+    const out = String(await client.shell('getprop ro.product.cpu.abilist', { timeout: 6000 }) || '');
+    const list = out.trim().split(',').map((a) => a.trim()).filter((a) => KNOWN_ABIS.includes(a));
+    return list.length ? list : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+/** 应用有原生库，但没有一个 ABI 能在当前运行时上跑（例如只有 32 位 armeabi-v7a） */
+function hasNoUsableAbi(meta, running) {
+  const own = ((meta && meta.abis) || []).filter((a) => KNOWN_ABIS.includes(a));
+  return !!(own.length && running && !own.some((a) => running.includes(a)));
 }
 
 /**
@@ -28,49 +45,8 @@ function isArmOnly(meta) {
  * 后的重试兜底，绝不因为「探测不到」就挡住安装。
  */
 async function runningHasArm(client) {
-  try {
-    const out = String(await client.shell('getprop ro.product.cpu.abilist', { timeout: 6000 }).catch(() => ''));
-    if (!out.trim()) return null;
-    return /arm/i.test(out);
-  } catch (_) {
-    return null;
-  }
-}
-
-/**
- * 拆分安装包（.apks / .xapk）：解出里面的分片 APK 到纯 ASCII 临时目录。
- * 用文件版 ZIP 读取器 + 流式落盘：拆分包动辄 2GB+，整包读内存会失败。
- * 返回 { meta, files, cleanup }；meta 来自带 AndroidManifest 的 base APK。
- */
-async function parseBundle(filePath) {
-  const zip = new ZipFile(filePath);
-  const dir = path.join(os.tmpdir(), 'apkstart-bundle', crypto.createHash('sha1')
-    .update(filePath).digest('hex').slice(0, 12));
-  const cleanup = () => { try { fs.rmSync(dir, { recursive: true, force: true }); } catch (_) { /* ignore */ } };
-  try {
-    const apkNames = zip.names().filter((n) => /\.apk$/i.test(n));
-    if (!apkNames.length) throw new Error(t('installer.noSplits'));
-    fs.mkdirSync(dir, { recursive: true });
-    const files = [];
-    for (let i = 0; i < apkNames.length; i++) {
-      const target = path.join(dir, `split-${i}.apk`);
-      // 单个分片也可能是几百 MB：流式解压，不经过 Buffer
-      // eslint-disable-next-line no-await-in-loop
-      await zip.pipeTo(apkNames[i], fs.createWriteStream(target));
-      files.push(target);
-    }
-    let meta = null;
-    for (const f of files) {
-      try { meta = parseApk(f); break; } catch (_) { /* 分片里没有清单 */ }
-    }
-    if (!meta) throw new Error(t('installer.baseParseFailed'));
-    return { meta, files, cleanup };
-  } catch (e) {
-    cleanup();
-    throw e;
-  } finally {
-    zip.close();
-  }
+  const abis = await runningAbis(client);
+  return abis ? abis.some((a) => /^arm/.test(a)) : null;
 }
 
 function accentOf(pkg) {
@@ -156,27 +132,33 @@ class Installer {
     for (const app of apps) {
       if (!app.apkPath || !fs.existsSync(app.apkPath)) continue;
       try {
-        if (app.bundle) {
-          // eslint-disable-next-line no-await-in-loop
-          const b = await parseBundle(app.apkPath);
-          // eslint-disable-next-line no-await-in-loop
-          await rt.client.installMultiple(b.files);
-          b.cleanup();
-        } else {
-          // eslint-disable-next-line no-await-in-loop
-          await rt.client.install(app.apkPath);
-        }
+        // eslint-disable-next-line no-await-in-loop
+        await this.installCached(rt.client, app);
         onProgress({ stage: 'runtime', message: t('installer.compat.restoring', [app.label]) });
       } catch (_) { /* 单个应用恢复失败不阻塞 */ }
     }
     return rt;
   }
 
+  /**
+   * 用本地备份把应用重新装进运行时。拆分包的备份虽然叫 .apk，内容仍是整个 ZIP，
+   * 必须重新拆开走 install-multiple，直接 adb install 必然失败。
+   */
+  async installCached(client, app) {
+    if (!app.bundle) return client.install(app.apkPath);
+    const b = await parseBundle(app.apkPath);
+    try {
+      return await client.installMultiple(b.files);
+    } finally {
+      b.cleanup();
+    }
+  }
+
   async install(filePath, onProgress = () => {}) {
     onProgress({ stage: 'parse', message: t('installer.parsing') });
     let meta;
     let bundle = null;
-    if (/\.(apks|xapk)$/i.test(filePath)) {
+    if (isBundle(filePath)) {
       bundle = await parseBundle(filePath);
       meta = bundle.meta;
     } else {
@@ -230,6 +212,14 @@ class Installer {
         onProgress({ stage: 'runtime', message: t('installer.armSwitching') });
         await this.ensureCompatImage(onProgress);
         rt = await this.switchToCompat(onProgress);
+      }
+      // 翻译层已在、却没有任何可用 ABI（典型：下载了只含 armeabi-v7a 的变体）：
+      // 换镜像重启也装不上，直接告诉用户该下载哪种变体。
+      const running = await runningAbis(rt.client);
+      if (hasNoUsableAbi(meta, running) && running.some((a) => /^arm/.test(a))) {
+        const err = new Error(t('installer.abiUnsupported', [meta.label, meta.abis.join(', '), running.join(', ')]));
+        err.code = 'ABI_UNSUPPORTED';
+        throw err;
       }
       return await this.finishInstall(rt, meta, filePath, bundle, onProgress);
     } finally {
@@ -565,7 +555,7 @@ class Installer {
         onLog(t('installer.reinstalling'));
         // 重装前作废快照：否则旧快照的 packages.xml 仍说「已装」，下次又不对
         try { this.runtime.emulator?.invalidateSnapshot(); } catch (_) { /* ignore */ }
-        await rt.client.install(app.apkPath).catch((e) => onLog(t('installer.autoInstallFailed', [e.message])));
+        await this.installCached(rt.client, app).catch((e) => onLog(t('installer.autoInstallFailed', [e.message])));
       }
     }
     // 观察 25 秒并要求「连续存活 5 秒」才算启动成功。
@@ -677,7 +667,7 @@ class Installer {
           await this.ensureCompatImage((m) => onLog(m.message || ''));
           const rt2 = await this.switchToCompat((m) => onLog(m.message || ''));
           if (app && app.apkPath && fs.existsSync(app.apkPath)) {
-            try { await rt2.client.install(app.apkPath); } catch (_) { /* 保留原包 */ }
+            try { await this.installCached(rt2.client, app); } catch (_) { /* 保留原包 */ }
           }
           await rt2.client.startApp(app ? app.package : pkg, app ? app.activity : null, {
             freeform: settings.freeform,

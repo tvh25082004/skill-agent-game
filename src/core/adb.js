@@ -63,6 +63,7 @@ function friendlyInstallError(raw) {
     INSTALL_FAILED_VERSION_DOWNGRADE: t('adb.install.INSTALL_FAILED_VERSION_DOWNGRADE'),
     INSTALL_FAILED_INSUFFICIENT_STORAGE: t('adb.install.INSTALL_FAILED_INSUFFICIENT_STORAGE'),
     INSTALL_FAILED_INVALID_APK: t('adb.install.INSTALL_FAILED_INVALID_APK'),
+    INSTALL_FAILED_MISSING_SPLIT: t('adb.install.INSTALL_FAILED_MISSING_SPLIT'),
     INSTALL_FAILED_INVALID_URI: t('adb.install.INSTALL_FAILED_INVALID_URI'),
     INSTALL_FAILED_ALREADY_EXISTS: t('adb.install.INSTALL_FAILED_ALREADY_EXISTS'),
     INSTALL_FAILED_UPDATE_INCOMPATIBLE: t('adb.install.INSTALL_FAILED_UPDATE_INCOMPATIBLE'),
@@ -573,13 +574,14 @@ class AdbClient {
     }
   }
 
-  /** 拆分 APK（.apks / .xapk 解出来的多个分片）走 install-multiple */
+  /** 拆分 APK（.apks / .xapk / .apkm 解出来的多个分片）走 install-multiple */
   async installMultiple(apkPaths) {
     if (!apkPaths || !apkPaths.length) throw new Error(t('adb.install.noSplits'));
     const staged = apkPaths.map((p) => stageApk(p));
     const files = staged.map((s) => s.path);
     const totalBytes = staged.reduce((n, s) => n + (fs.existsSync(s.path) ? fs.statSync(s.path).size : 0), 0);
     const timeout = installTimeoutMs(totalBytes);
+    let last = '';
     try {
       for (const extra of [['-r', '-t', '-d', '--bypass-low-target-sdk-block'], ['-r', '-t', '-d'], ['-r', '-t']]) {
         try {
@@ -593,12 +595,24 @@ class AdbClient {
           if (/INSTALL_FAILED_NO_MATCHING_ABIS/.test(raw)) {
             const err = new Error(friendlyInstallError(raw));
             err.code = 'NO_MATCHING_ABIS';
+            err.raw = raw;
             throw err;
           }
-          throw new Error(friendlyInstallError(raw));
+          const tag = (/INSTALL_[A-Z_]+/.exec(raw) || [])[0];
+          // 传输类错误（设备掉线、adb server 重启）换下一轮重试，与 install() 一致
+          if (!tag && /device (not found|offline)|closed|protocol fault|no devices/i.test(raw)) {
+            last = raw;
+            // eslint-disable-next-line no-await-in-loop
+            await sleep(1500);
+            continue;
+          }
+          const err = new Error(friendlyInstallError(raw));
+          err.code = tag || 'INSTALL_UNKNOWN';
+          err.raw = raw;
+          throw err;
         }
       }
-      throw new Error(t('adb.install.splitFailed'));
+      throw new Error(last ? friendlyInstallError(last) : t('adb.install.splitFailed'));
     } finally {
       staged.forEach((s) => unstage(s.staged ? s.path : null));
     }

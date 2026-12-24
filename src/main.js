@@ -278,7 +278,7 @@ function parseArgs(argv) {
       const v = args.slice(i + 1).find((x) => x && /^[a-zA-Z][\w]*(\.[\w]+)+$/.test(x));
       if (v) { out.launch = v; out.silent = true; }
     } else if (a === '--silent' || a === '--autostart') out.silent = true;
-    else if (/\.(apk|xapk|apks)$/i.test(a) && !a.startsWith('--')) out.apk = a;
+    else if (/\.(apk|xapk|apks|apkm)$/i.test(a) && !a.startsWith('--')) out.apk = a;
   }
   return out;
 }
@@ -523,7 +523,7 @@ async function restartForOrientation(landscape, { reloadApp = true } = {}) {
     if (reloadApp && pkg) {
       const app = store.getApp(pkg);
       if (app) {
-        await rt.client.install(app.apkPath).catch(() => {});
+        await installer.installCached(rt.client, app).catch(() => {});
         await rt.client.startApp(app.package, app.activity, {}).catch(() => {});
       }
       await new Promise((r) => setTimeout(r, 1500));
@@ -1821,7 +1821,7 @@ function registerIpc() {
   ipcMain.handle('apk:pick', async () => {
     const r = await dialog.showOpenDialog(mainWindow, {
       title: t('m0417'),
-      filters: [{ name: t('m0418'), extensions: ['apk', 'apks', 'xapk'] }],
+      filters: [{ name: t('m0418'), extensions: ['apk', 'apks', 'xapk', 'apkm'] }],
       properties: ['openFile', 'multiSelections'],
     });
     if (r.canceled) return [];

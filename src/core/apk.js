@@ -237,6 +237,7 @@ function parseApkZip(zip, filePath, stat) {
 
   // ---- 图标 ----
   let icon = null;
+  let iconExact = true; // 图标来自清单引用，而不是按文件名猜的
   const iconAttr = attr(app, 'icon') || attr(app, 'roundIcon');
   if (iconAttr) {
     let file = null;
@@ -251,11 +252,14 @@ function parseApkZip(zip, filePath, stat) {
       }
     }
   }
-  if (!icon) icon = pickIconFromZip(zip);
+  if (!icon) {
+    icon = pickIconFromZip(zip);
+    iconExact = false;
+  }
 
   // ---- ABI（判断 x86 运行时能否直接跑 ARM 原生库）----
   const abis = [...new Set(zip.names()
-    .filter((n) => n.startsWith('lib/'))
+    .filter((n) => /^lib\/[^/]+\/[^/]+\.so$/.test(n)) // 系统也只认 .so，空目录/杂项不算
     .map((n) => n.split('/')[1])
     .filter(Boolean))];
 
@@ -264,6 +268,7 @@ function parseApkZip(zip, filePath, stat) {
     filePath,
     sizeBytes: stat.size,
     package: packageName,
+    split: attrValue(manifest, 'split', null) || null, // 非空 = 这是分片，不是 base
     label: String(label).replace(/\s+/g, ' ').trim().slice(0, 60),
     versionName: String(versionName),
     versionCode,
@@ -274,6 +279,7 @@ function parseApkZip(zip, filePath, stat) {
     orientation,
     iconPng: icon ? icon.data : null,
     iconFile: icon ? icon.file : null,
+    iconExact,
   };
 }
 

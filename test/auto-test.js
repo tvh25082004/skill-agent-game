@@ -2387,14 +2387,14 @@ const { AdbClient, friendlyInstallError, friendlyLaunchError } = require('../src
   await test('.xapk 拆分包：流式解出分片、解析 base、失败时清理临时目录', async () => {
     const crypto = require('crypto');
     const { parseBundle } = require('../src/core/installer');
-    const { buildApkBytes, buildStoredZip } = require('./lib/make-apk');
+    const { buildApkBytes, buildSplitBytes, buildStoredZip } = require('./lib/make-apk');
     const apk = buildApkBytes();
 
     // 成功：包内两个分片（base + config），meta 来自可解析的那个
     const okPath = path.join(TMP, 'ok.xapk');
     fs.writeFileSync(okPath, buildStoredZip([
       { name: 'base.apk', data: apk },
-      { name: 'split_config.arm64_v8a.apk', data: apk },
+      { name: 'split_config.arm64_v8a.apk', data: buildSplitBytes('config.arm64_v8a') },
       { name: 'manifest.json', data: Buffer.from('{}') },
     ]));
     const b = await parseBundle(okPath);

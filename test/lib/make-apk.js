@@ -69,8 +69,8 @@ function axmlEndElement(nsIdx, nameIdx) {
   return axmlChunk(0x0103, 16, Buffer.concat([u32(0), u32(0), u32(nsIdx), u32(nameIdx)]));
 }
 
-/** 生成 AndroidManifest.xml 的二进制 AXML */
-function buildManifestAxml() {
+/** 生成 AndroidManifest.xml 的二进制 AXML；传 split 则生成分片清单（无启动入口） */
+function buildManifestAxml({ split = null, minSdk = 21 } = {}) {
   const S = [
     'manifest', 'package', 'com.example.test', 'android', ANDROID_NS,
     'versionCode', 'versionName', '1.2.3',
@@ -79,6 +79,7 @@ function buildManifestAxml() {
     'activity', 'name', '.Main',
     'intent-filter', 'action', 'android.intent.action.MAIN',
     'category', 'android.intent.category.LAUNCHER',
+    ...(split ? ['split', split] : []),
   ];
   const idx = Object.fromEntries(S.map((s, i) => [s, i]));
   const ns = idx[ANDROID_NS];
@@ -87,14 +88,16 @@ function buildManifestAxml() {
     axmlChunk(0x0100, 16, Buffer.concat([u32(0), u32(0), u32(idx.android), u32(ns)])),
     axmlStartElement(idx.manifest, [
       { ns: 0xffffffff, name: idx.package, data: idx['com.example.test'], type: 0x03 },
+      ...(split ? [{ ns: 0xffffffff, name: idx.split, data: idx[split], type: 0x03 }] : []),
       { ns, name: idx.versionCode, data: 7, type: 0x10 },
       { ns, name: idx.versionName, data: idx['1.2.3'], type: 0x03 },
     ]),
     axmlStartElement(idx['uses-sdk'], [
-      { ns, name: idx.minSdkVersion, data: 21, type: 0x10 },
+      { ns, name: idx.minSdkVersion, data: minSdk, type: 0x10 },
       { ns, name: idx.targetSdkVersion, data: 34, type: 0x10 },
     ]),
     axmlEndElement(0xffffffff, idx['uses-sdk']),
+    ...(split ? [] : [
     axmlStartElement(idx.application, [
       { ns, name: idx.label, data: idx.TestApp, type: 0x03 },
       { ns, name: idx.icon, data: idx['res/mipmap-hdpi/ic_launcher.png'], type: 0x03 },
@@ -108,6 +111,7 @@ function buildManifestAxml() {
     axmlEndElement(0xffffffff, idx['intent-filter']),
     axmlEndElement(0xffffffff, idx.activity),
     axmlEndElement(0xffffffff, idx.application),
+    ]),
     axmlEndElement(0xffffffff, idx.manifest),
     axmlChunk(0x0101, 16, Buffer.concat([u32(0), u32(0), u32(idx.android), u32(ns)])),
   ];
@@ -154,6 +158,24 @@ function buildStoredZip(entries) {
 }
 
 /** 一个可直接被 parseApk 解析的最小 APK 的字节 */
+/** 分片 APK：split 名 + 任意条目（如 lib/<abi>/x.so） */
+function buildSplitBytes(split, entries = [], opts = {}) {
+  return buildStoredZip([
+    { name: 'AndroidManifest.xml', data: buildManifestAxml({ ...opts, split }) },
+    // 真实分片都大于 1KB，parseApk 会拒绝过小的文件
+    { name: 'assets/pad.bin', data: Buffer.alloc(1024) },
+    ...entries,
+  ]);
+}
+
+/** base.apk：有启动入口，但没有原生库（原生库在 ABI 分片里） */
+function buildBaseBytes() {
+  return buildStoredZip([
+    { name: 'AndroidManifest.xml', data: buildManifestAxml() },
+    { name: 'classes.dex', data: Buffer.alloc(1024) },
+  ]);
+}
+
 function buildApkBytes() {
   const png = drawAppIcon(96);
   return buildStoredZip([
@@ -169,4 +191,6 @@ module.exports = {
   buildManifestAxml,
   buildStoredZip,
   buildApkBytes,
+  buildBaseBytes,
+  buildSplitBytes,
 };

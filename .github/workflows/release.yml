@@ -118,6 +118,7 @@ jobs:
       # 下面 needs: build 的 full job 会被整段跳过，连 GitHub 自己的 Setup / 运行时整包都发不出。
       # 缺 token 时这一步仍会在日志里标红（continue-on-error 是「可见但非致命」），不静默。
       - name: 同步便携版到 Gitee
+        if: github.repository == 'RoutineMiku/apkstart'
         continue-on-error: true
         env:
           GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
@@ -150,6 +151,8 @@ jobs:
     name: 构建完整版（内置运行时，离线开箱即用）
     runs-on: windows-latest
     needs: build
+    # 本 fork 只发便携版；运行时整包首次启动时从上游 Release 下载
+    if: github.repository == 'RoutineMiku/apkstart'
     steps:
       - uses: actions/checkout@v4
 

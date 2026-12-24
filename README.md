@@ -1,5 +1,13 @@
 # ApkStart
 
+> **Bản cập nhật 0.6.8 (fork của [RoutineMiku/apkstart](https://github.com/RoutineMiku/apkstart))**: sửa lỗi cài game dạng nhiều APK (`.apkm` / `.apks` / `.xapk`), ví dụ Clash of Clans từ APKMirror.
+>
+> 1. Tải `ApkStart-v0.6.8-win64-portable.zip` ở trang [Releases](https://github.com/tvh25082004/skill-agent-game/releases) (Windows 10/11 x64), giải nén rồi chạy `ApkStart.exe`. Lần đầu mở, app tải thêm khoảng 1,4 GB môi trường Android.
+> 2. Kéo thả nguyên file `.apkm` vào cửa sổ ApkStart. Không giải nén và không cài riêng `base.apk`.
+> 3. Chọn bản có `arm64-v8a` hoặc `x86_64`. Bản chỉ có `armeabi-v7a` không chạy được.
+>
+> Chi tiết thay đổi: [release notes](.github/release-notes-v0.6.8.md).
+
 [Interface translations / Traduções da interface](docs/I18N.md) · 简体中文 / English / Português (Brasil) / Русский / Tiếng Việt / Español / 日本語 / 한국어
 
 <p align="center"><img src="docs/images/logo.png" alt="ApkStart Logo" width="160" /></p>

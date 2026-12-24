@@ -2582,7 +2582,7 @@ function bindEvents() {
     const files = [...(e.dataTransfer?.files || [])];
     const paths = files
       .map((f) => { try { return api.pathForFile(f); } catch (_) { return null; } })
-      .filter((p) => p && /\.apk$/i.test(p));
+      .filter((p) => p && /\.(apk|apks|xapk|apkm)$/i.test(p));
     if (paths.length) installFiles(paths);
     else toast({ title: tr('m0323'), type: 'error' });
   });
