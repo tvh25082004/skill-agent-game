@@ -20,6 +20,8 @@ jobs:
   backfill:
     name: 回填各版本 Release 说明
     runs-on: ubuntu-latest
+    # fork 上没有历史 Release，回填会凭空建出一堆空版本
+    if: github.repository == 'RoutineMiku/apkstart'
     steps:
       - uses: actions/checkout@v4
 
