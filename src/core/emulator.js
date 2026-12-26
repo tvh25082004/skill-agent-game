@@ -1623,6 +1623,14 @@ class EmulatorEngine {
           this.log(`跳过快照保存：磁盘剩余 ${(freeMB / 1024).toFixed(1)}GB < 需要 ${(needMB / 1024).toFixed(1)}GB`);
           return;
         }
+        // 内存压力闸门（与关机/补存路径共用 _saveViaAdb 里的同一策略）：空闲内存过低
+        // 时推迟而非硬写，避免把宿主逼进 swap 卡死十几分钟。多等一会儿，内存回落再存。
+        const freeRamMB = this._freeMemMB();
+        if (!doctor.snapshotMemorySafe(freeRamMB)) {
+          this.log(`推迟快照保存：宿主空闲内存 ${freeRamMB}MB < ${doctor.SNAPSHOT_MIN_FREE_RAM_MB}MB（等内存回落再存）`);
+          arm(30000);
+          return;
+        }
         this._snapSaved = await this.saveSnapshotNow(adbPath).catch(() => false);
       }, ms);
       if (this._snapTimer.unref) this._snapTimer.unref();
@@ -1744,18 +1752,48 @@ class EmulatorEngine {
    * 用 adb 触发一次快照保存（失败返回 false，调用方决定要不要再试）。
    * 只有 guest 健康时才存，宁可下次冷启动 20 多秒，也不能存一份「开机必失败」的毒快照。
    */
+  /** 当前宿主可用内存（MB）。单独一个方法是为了让回归测试注入低内存场景。 */
+  _freeMemMB() { return doctor.freeMemMB(); }
+
   async _saveViaAdb(adbPath, { timeout = 45000 } = {}) {
     if (!adbPath) return false;
+    // 内存压力闸门：空闲内存过低时绝不触发快照保存。保存要把整块 guest 内存
+    // （2~4GB）落盘，宿主本就 <1GB 空闲时会被逼进重度 swap，原本几秒的保存拖成
+    // 十几分钟假死（这正是「装完应用约 12s 后模拟器卡死」的根因）。
+    // 快照只影响下次启动速度 —— 跳过它不丢任何用户数据。graceful failure。
+    const freeRamMB = this._freeMemMB();
+    if (!doctor.snapshotMemorySafe(freeRamMB)) {
+      this.log(`跳过快照保存：宿主空闲内存 ${freeRamMB}MB < ${doctor.SNAPSHOT_MIN_FREE_RAM_MB}MB，`
+        + '避免保存虚拟机状态时宿主重度 swap 卡死（快照只影响启动速度，不影响用户数据）');
+      return false;
+    }
     if (!(await this._adbGuestHealthy(adbPath))) {
       this.log('跳过快照保存：guest 未授权或未开机完成（避免存入未授权的毒快照）');
       return false;
     }
+    const { err, stdout, stderr } = await this._execSave(
+      adbPath, ['-s', this.serial, 'emu', 'avd', 'snapshot', 'save', SNAPSHOT_NAME], { timeout },
+    );
+    this._lastSnapshotOutput = `${stdout || ''}\n${stderr || ''}`;
+    if (err) {
+      // execFile 到 timeout 会发 SIGTERM 杀掉 adb 并带上 err（killed）。无论是超时还是
+      // 其它失败，一律当保存失败处理 —— 不阻塞、不抛、不丢数据（graceful failure）。
+      const why = err.killed ? `超时 ${timeout}ms 被终止` : (err.code || err.message || 'error');
+      this.log(`快照保存未完成（${why}），放弃本次保存，不影响已装应用与下次正常启动`);
+      return false;
+    }
+    return true;
+  }
+
+  /**
+   * 执行一次保存命令（execFile 的薄封装）。单独拎出来是为了让回归测试注入
+   * 一个「挂住的进程」来验证 timeout 回收路径，而不依赖真实 adb / 平台内置命令。
+   */
+  _execSave(adbPath, args, { timeout = 45000 } = {}) {
     return new Promise((resolve) => {
-      execFile(adbPath, ['-s', this.serial, 'emu', 'avd', 'snapshot', 'save', SNAPSHOT_NAME],
-        { timeout, windowsHide: true }, (err, stdout, stderr) => {
-          this._lastSnapshotOutput = `${stdout || ''}\n${stderr || ''}`;
-          resolve(!err);
-        });
+      execFile(adbPath, args, { timeout, windowsHide: true }, (err, stdout, stderr) => {
+        resolve({ err, stdout, stderr });
+      });
     });
   }
 

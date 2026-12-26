@@ -43,6 +43,29 @@ function hostInfo() {
   };
 }
 
+/** 本机当前可用物理内存（MB）；取不到返回 0 */
+function freeMemMB() {
+  try { return Math.round(os.freemem() / 1048576); } catch (_) { return 0; }
+}
+
+/**
+ * 保存 quickboot 快照会把 guest 的整块内存（2~4GB）序列化落盘。宿主可用内存
+ * 已经很低时再触发，系统会被逼进重度 swap：磁盘 I/O 与页缓存互相争用，原本几秒
+ * 的保存被拖成十几分钟的「假死」（用户现象：装完应用约 12s 后模拟器卡死十几分钟，
+ * 空闲内存 <1GB，卡在保存虚拟机状态）。
+ *
+ * 低于阈值就跳过保存 —— 快照只影响**下次启动速度**，跳过它不会丢任何用户数据、
+ * 不影响已装应用与存档。这是一个纯函数，便于回归测试模拟低内存。
+ *
+ * 读不到内存（free<=0）时返回 true，保持旧行为（不无故拦截）。
+ */
+const SNAPSHOT_MIN_FREE_RAM_MB = 1024;
+function snapshotMemorySafe(freeRamMB, minMB = SNAPSHOT_MIN_FREE_RAM_MB) {
+  const free = Number(freeRamMB);
+  if (!Number.isFinite(free) || free <= 0) return true;
+  return free >= minMB;
+}
+
 /** 目录所在盘可用空间（MB）；取不到返回 0 */
 function freeDiskMB(dir) {
   try {
@@ -611,7 +634,8 @@ function vcRedistOk() {
 }
 
 module.exports = {
-  hostInfo, freeDiskMB, isAsciiPath, shortPath, lcdFor, liteProfile,
+  hostInfo, freeDiskMB, freeMemMB, snapshotMemorySafe, SNAPSHOT_MIN_FREE_RAM_MB,
+  isAsciiPath, shortPath, lcdFor, liteProfile,
   versionNumbers, gpuCandidates, detectGpuVendor, gpuVendorOf, chooseProfile, planVariants,
   overridesFromSettings, autoProfile,
   freePortPair, freeAdbPort, snapshotKey, imageIdentity,
