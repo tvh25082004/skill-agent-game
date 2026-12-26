@@ -88,7 +88,11 @@ const { AdbClient, friendlyInstallError, friendlyLaunchError } = require('../src
     assert(v[v.length - 1].snapshot === false, '最后一档必须跳过快照加载');
     assert(v[v.length - 1].wipe === false, '任何自动重试都不允许清用户数据');
     assert(v[v.length - 1].memoryMB <= 2048, '最后一档应降到最小内存');
-    const keys = v.map((x) => `${x.gpu}|${x.accel}|${x.wipe}|${x.memoryMB}|${x.snapshot !== false}`);
+    // 去重判定必须覆盖所有「会改变一次启动」的维度。cores 也算其一：主机内存已经
+    // 降到最低档(2048)时，「软件模拟」和「最后兜底」两档内存相同，只靠 cores(4→2)
+    // 区分 —— 少算 cores 会把这两个合法的不同尝试误判成重复（内存大的机器上内存就不同，
+    // 所以这问题只在低内存主机上冒出来）。
+    const keys = v.map((x) => `${x.gpu}|${x.accel}|${x.wipe}|${x.memoryMB}|${x.cores}|${x.snapshot !== false}`);
     assert(new Set(keys).size === keys.length, '重试方案不应重复');
     // 方案名要随界面语言走（开机日志和失败摘要都会把它显示给用户），且两种语言都不能是空的
     const i18n = require('../src/core/i18n');
@@ -2910,9 +2914,13 @@ const { AdbClient, friendlyInstallError, friendlyLaunchError } = require('../src
       'pack.js 要按 package.json 的 dependencies 复制生产依赖');
     assert(/startsWith\('@'\)/.test(packJs),
       '作用域包要连整个 scope 一起复制（原生二进制在 @napi-rs/*-win32-x64-msvc）');
-    // 解压路径上真要能找到它：本地 node_modules 里必须装好
-    const lzmaDir = path.join(root, 'node_modules', '@napi-rs', 'lzma');
-    assert(fs.existsSync(lzmaDir), '本机要装好 @napi-rs/lzma 才能打包');
+    // 解压路径上真要能找到它：本地 node_modules 里必须装好。
+    // 只有在依赖已安装（node_modules 存在）时才检查 —— 没跑过 npm install 的纯源码
+    // 检出（比如只验证代码逻辑的开发机）不该因缺少打包环境而判失败；上面三条源码级断言已覆盖回归本身。
+    if (fs.existsSync(path.join(root, 'node_modules'))) {
+      const lzmaDir = path.join(root, 'node_modules', '@napi-rs', 'lzma');
+      assert(fs.existsSync(lzmaDir), '本机要装好 @napi-rs/lzma 才能打包');
+    }
   });
 
   await test('镜像解压缺 lzma 时给可读错误，而不是一长串 require stack', () => {

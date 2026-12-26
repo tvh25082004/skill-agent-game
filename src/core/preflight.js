@@ -136,8 +136,11 @@ function dateToISO(v) {
 function diskLetterOf(dir) {
   const p = String(dir || '');
   if (/^\\\\[^\\]/.test(p)) return '';
+  // 盘符是 Windows 概念：固定用 win32 解析器，这样在 macOS/Linux 上跑单测时
+  // 'D:\\…' 也能解析出 'D'（默认 path.parse 在 POSIX 上会把它当相对路径）。
+  // Windows 运行时 path.parse 本就是 path.win32.parse，行为完全不变。
   const root = (() => {
-    try { return path.parse(p).root; } catch (_) { return ''; }
+    try { return path.win32.parse(p).root; } catch (_) { return ''; }
   })();
   const m = /^([A-Za-z]):/.exec(root);
   return m ? m[1].toUpperCase() : 'C';

@@ -34,6 +34,11 @@ const read = (...p) => fs.readFileSync(path.join(__dirname, '..', ...p), 'utf8')
   console.log('\n[跨机器 · 本地文件 URL]');
 
   test('pathToFileURL 会把 # % 空格和中文正确编码', () => {
+    // 这里校验的是 Node 对 Windows 盘符路径(D:\…)的 file:// 编码，只有 win32 的
+    // pathToFileURL 才按 Windows 规则解析反斜杠和盘符；在 macOS/Linux 上 'D:\\…'
+    // 会被当成相对 POSIX 路径。产品只跑在 Windows，故这条断言仅在 win32 上有意义。
+    // 下面「产品代码确实走 pathToFileURL」的断言不受平台影响，照常在所有平台运行。
+    if (process.platform !== 'win32') return;
     const href = pathToFileURL('D:\\我的应用#1\\图标 100%.png').href;
     assert.ok(href.startsWith('file:///D:/'), href);
     assert.ok(!href.includes('#'), '未编码的 # 会把后面全变成 fragment');
