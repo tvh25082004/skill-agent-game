@@ -1,0 +1,176 @@
+name: Smoke E2E (GUI + Android emulator)
+
+# 独立的端到端冒烟工作流，不触碰 ci.yml / release.yml，绝不创建 release/tag。
+# - Windows：真实渲染 Electron 界面并截图（--smoke），核对 DOM/版本/app.log/退出码。
+# - Linux：真实解析 split 包 + 真实 Android 模拟器上 adb 安装/启动/抓 logcat（用自建的最小 APK）。
+# 触发：workflow_dispatch（在 GitHub 网页点运行，需该文件在默认分支），或推送 ci-smoke 分支。
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - ci-smoke
+
+permissions:
+  contents: read
+
+jobs:
+  windows-gui:
+    name: Windows 构建 + 真实 GUI 冒烟
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: 安装依赖（含 Electron 运行时）
+        run: npm ci
+
+      - name: 打包便携版
+        run: npm run pack
+
+      - name: 真实渲染界面并截图（--smoke）
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = "dist/ApkStart-win64-portable"
+          $exe = (Resolve-Path "$out/ApkStart.exe").Path
+          $ws  = (Get-Location).Path
+          function Run-Smoke([string[]]$extra, [string]$tag) {
+            $so = Join-Path $ws "smoke-$tag-stdout.log"
+            $se = Join-Path $ws "smoke-$tag-stderr.log"
+            $args = @('--smoke', (Join-Path $ws "$tag.png")) + $extra
+            Write-Host "launch: ApkStart.exe $($args -join ' ')"
+            $p = Start-Process -FilePath $exe -ArgumentList $args -WorkingDirectory $out -PassThru `
+                   -RedirectStandardOutput $so -RedirectStandardError $se
+            if (-not $p.WaitForExit(120000)) { Write-Host "TIMEOUT ($tag) -> kill"; try { $p.Kill() } catch {}; Start-Sleep 2 }
+            "exitcode[$tag]=$($p.ExitCode)"
+            if (Test-Path $so) { Write-Host "--- stdout[$tag] ---"; Get-Content $so }
+            if (Test-Path $se) { Write-Host "--- stderr[$tag] ---"; Get-Content $se }
+            return $p.ExitCode
+          }
+          $c1 = Run-Smoke @() 'main'
+          $c2 = Run-Smoke @('--settings') 'settings'
+
+          # 收集 app.log（%APPDATA%\apkstart\logs\app.log）
+          $log = Join-Path $env:APPDATA 'apkstart/logs/app.log'
+          if (Test-Path $log) { Copy-Item $log (Join-Path $ws 'app.log') -Force; Write-Host "--- app.log ---"; Get-Content $log } else { Write-Host "app.log NOT FOUND at $log" }
+
+          # 断言：三张截图都在且非空白；app.log 有启动行；两次都干净退出(0)
+          $shots = @('main.png','settings.png','settings-about.png')
+          $fail = @()
+          foreach ($s in $shots) {
+            $f = Join-Path $ws $s
+            if (-not (Test-Path $f)) { $fail += "missing:$s"; continue }
+            $len = (Get-Item $f).Length
+            "shot $s = $len bytes"
+            if ($len -lt 5000) { $fail += "too-small:$s($len)" }
+          }
+          $appLog = Join-Path $ws 'app.log'
+          $startedOk = (Test-Path $appLog) -and (Select-String -Path $appLog -Pattern 'start v' -Quiet)
+          "startup-log-line=$startedOk  exit(main)=$c1  exit(settings)=$c2"
+          if (-not $startedOk) { $fail += 'no-startup-log' }
+          if ($c1 -ne 0) { $fail += "main-exit=$c1" }
+          if ($c2 -ne 0) { $fail += "settings-exit=$c2" }
+          if ($fail.Count -gt 0) { Write-Error ("GUI smoke FAIL: " + ($fail -join ', ')); exit 1 }
+          Write-Host "GUI smoke PASS"
+
+      - name: 上传 GUI 冒烟产物
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-gui-smoke
+          path: |
+            main.png
+            settings.png
+            settings-about.png
+            app.log
+            smoke-*-stdout.log
+            smoke-*-stderr.log
+            dist/ApkStart-win64-portable/VERSION.txt
+          if-no-files-found: warn
+
+  linux-android:
+    name: Linux 真机模拟器 解析 + 安装 + 启动
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: 安装依赖（Linux 在 package.json 的 os 允许列表里，无需 --force）
+        run: npm ci
+
+      - name: 检查 KVM
+        run: |
+          echo "## KVM" >> "$GITHUB_STEP_SUMMARY"
+          if [ -e /dev/kvm ]; then
+            ls -l /dev/kvm
+            egrep -c '(vmx|svm)' /proc/cpuinfo || true
+            echo "KVM: available" | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "KVM: NOT available (emulator step will be skipped)" | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: 解析 split 包（ApkStart 真实解析器）
+        run: node test/ci/parse-report.js "$GITHUB_WORKSPACE/parse-report.json"
+
+      - name: 构建真实可安装的最小 APK（自建，不下载第三方包）
+        run: |
+          bash test/ci/build-min-apk.sh "$GITHUB_WORKSPACE/min.apk"
+          # 顺手用 aapt2 dump 一份元数据到报告
+          BT="$(ls -d "$ANDROID_SDK_ROOT"/build-tools/*/ | sort -V | tail -1)"
+          "${BT}aapt2" dump badging "$GITHUB_WORKSPACE/min.apk" | tee "$GITHUB_WORKSPACE/min-apk-badging.txt"
+
+      - name: 启用 KVM 权限
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: 模拟器上 安装 + 缓存重装 + 启动 + logcat（ApkStart Installer）
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 30
+          target: google_apis
+          arch: x86_64
+          force-avd-creation: false
+          emulator-options: -no-window -no-snapshot -noaudio -no-boot-anim -camera-back none -gpu swiftshader_indirect
+          disable-animations: true
+          script: |
+            adb devices
+            adb shell getprop ro.product.cpu.abilist
+            set +e
+            ADB_PATH=adb node test/ci/headless-install.js "$GITHUB_WORKSPACE/min.apk" emulator-5554 "$GITHUB_WORKSPACE/install-report.json" | tee "$GITHUB_WORKSPACE/install.log"
+            rc=${PIPESTATUS[0]}
+            adb logcat -d > "$GITHUB_WORKSPACE/logcat-full.txt" 2>&1 || true
+            echo "headless-install exit=$rc"
+            exit $rc
+
+      - name: 汇总报告到 Step Summary
+        if: always()
+        run: |
+          {
+            echo "## Parse report"; echo '```json'; cat "$GITHUB_WORKSPACE/parse-report.json" 2>/dev/null || echo 'N/A'; echo '```'
+            echo "## Install report"; echo '```json'; cat "$GITHUB_WORKSPACE/install-report.json" 2>/dev/null || echo 'N/A'; echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: 上传 Linux 报告与日志
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-android-reports
+          path: |
+            parse-report.json
+            min-apk-badging.txt
+            install-report.json
+            install.log
+            logcat-full.txt
+          if-no-files-found: warn
