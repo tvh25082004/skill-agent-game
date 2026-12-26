@@ -95,6 +95,38 @@ function newEmu() {
     assert(ok === true, '正常路径应返回 true');
   });
 
+  console.log('\n[Emulator._snapshotResourceCheck / _saveViaAdb] 磁盘将满闸门');
+
+  await test('磁盘余量不够（< 内存*1.15 + 1GB）：资源检查判不安全', () => {
+    const emu = newEmu();              // profile.memoryMB = 3072 → 需 ~4.6GB
+    emu._freeMemMB = () => 8192;       // 内存充足
+    emu._freeDiskMB = () => 500;       // 磁盘只剩 0.5GB
+    const g = emu._snapshotResourceCheck();
+    assert(g.ok === false, '磁盘不足应判不安全');
+    assert(/磁盘/.test(g.reason || ''), `原因应点明磁盘，得到：${g.reason}`);
+  });
+
+  await test('磁盘将满：_saveViaAdb 跳过，不做健康检查、不启动 adb', async () => {
+    const emu = newEmu();
+    emu._freeMemMB = () => 8192;
+    emu._freeDiskMB = () => 500;
+    let healthCalled = false;
+    let execCalled = false;
+    emu._adbGuestHealthy = async () => { healthCalled = true; return true; };
+    emu._execSave = async () => { execCalled = true; return { err: null, stdout: 'OK', stderr: '' }; };
+    const ok = await emu._saveViaAdb('/fake/adb', { timeout: 60000 });
+    assert(ok === false, '磁盘不足必须返回 false');
+    assert(healthCalled === false && execCalled === false, '不应触碰 adb / 保存命令');
+    assert(/磁盘/.test(emu.recentLog(10).join('\n')), '应记录磁盘跳过原因');
+  });
+
+  await test('内存充足 + 磁盘充足：资源检查通过', () => {
+    const emu = newEmu();
+    emu._freeMemMB = () => 8192;
+    emu._freeDiskMB = () => 200000;    // 200GB
+    assert(emu._snapshotResourceCheck().ok === true, '资源充足应通过');
+  });
+
   console.log('\n[Emulator._saveViaAdb] 超时回收（真实 execFile 计时）');
 
   await test('保存命令挂死：timeout 到点被终止，返回 false 且在上限内回收', async () => {

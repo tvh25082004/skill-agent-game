@@ -1615,19 +1615,12 @@ class EmulatorEngine {
         // eslint-disable-next-line no-await-in-loop
         if (!(await this.isAlive())) return;
         if (!isIdle()) { arm(15000); return; }
-        // 磁盘余量不够写快照（内存大小 + 1GB 余量）就跳过：硬写只会把磁盘写满，
-        // 进而让下一次开机直接失败。快照只影响启动速度，不写也不影响数据。
-        const freeMB = require('./doctor').freeDiskMB(store.DATA_DIR);
-        const needMB = Math.round(Number(this.profile?.memoryMB || 3072) * 1.15) + 1024;
-        if (freeMB && freeMB < needMB) {
-          this.log(`跳过快照保存：磁盘剩余 ${(freeMB / 1024).toFixed(1)}GB < 需要 ${(needMB / 1024).toFixed(1)}GB`);
-          return;
-        }
-        // 内存压力闸门（与关机/补存路径共用 _saveViaAdb 里的同一策略）：空闲内存过低
-        // 时推迟而非硬写，避免把宿主逼进 swap 卡死十几分钟。多等一会儿，内存回落再存。
-        const freeRamMB = this._freeMemMB();
-        if (!doctor.snapshotMemorySafe(freeRamMB)) {
-          this.log(`推迟快照保存：宿主空闲内存 ${freeRamMB}MB < ${doctor.SNAPSHOT_MIN_FREE_RAM_MB}MB（等内存回落再存）`);
+        // 资源闸门（内存 + 磁盘）：空闲保存路径在资源不足时**推迟重排**（等资源回落），
+        // 而非硬写。硬写要么把宿主逼进 swap 卡死十几分钟，要么写出半截坏快照拖垮下次开机。
+        // 与关机/补存路径共用 _snapshotResourceCheck，策略一致。
+        const guard = this._snapshotResourceCheck();
+        if (!guard.ok) {
+          this.log(`推迟快照保存：${guard.reason}（等资源回落再存）`);
           arm(30000);
           return;
         }
@@ -1753,18 +1746,43 @@ class EmulatorEngine {
    * 只有 guest 健康时才存，宁可下次冷启动 20 多秒，也不能存一份「开机必失败」的毒快照。
    */
   /** 当前宿主可用内存（MB）。单独一个方法是为了让回归测试注入低内存场景。 */
+  /** 当前宿主可用内存（MB）。单独一个方法是为了让回归测试注入低内存场景。 */
   _freeMemMB() { return doctor.freeMemMB(); }
+
+  /** 数据目录所在盘可用空间（MB）。同样拎成方法，便于回归测试注入「磁盘将满」。 */
+  _freeDiskMB() { return doctor.freeDiskMB(store.DATA_DIR); }
+
+  /**
+   * 保存 quickboot 快照前的资源闸门（内存 + 磁盘）。所有保存路径（空闲保存 /
+   * 关机补存 / 装完保存）都应先过它：
+   *  - 内存过低 → 保存时把整块 guest 内存落盘会把宿主逼进 swap，原本几秒拖成十几分钟假死；
+   *  - 磁盘不够 → 硬写只会把盘写满、留下写了一半的快照，反而让**下一次开机直接失败**。
+   * 两种情况都「跳过保存」—— 快照只影响启动速度，跳过不丢任何用户数据。
+   * @returns {{ ok: boolean, reason?: string }}
+   */
+  _snapshotResourceCheck() {
+    const freeRamMB = this._freeMemMB();
+    if (!doctor.snapshotMemorySafe(freeRamMB)) {
+      return { ok: false, reason: `宿主空闲内存 ${freeRamMB}MB < ${doctor.SNAPSHOT_MIN_FREE_RAM_MB}MB（避免保存时重度 swap 卡死）` };
+    }
+    const freeDiskMB = this._freeDiskMB();
+    const needMB = Math.round(Number(this.profile?.memoryMB || 3072) * 1.15) + 1024;
+    if (freeDiskMB && freeDiskMB < needMB) {
+      return {
+        ok: false,
+        reason: `磁盘剩余 ${(freeDiskMB / 1024).toFixed(1)}GB < 需要 ${(needMB / 1024).toFixed(1)}GB（避免写一半的坏快照拖垮下次开机）`,
+      };
+    }
+    return { ok: true };
+  }
 
   async _saveViaAdb(adbPath, { timeout = 45000 } = {}) {
     if (!adbPath) return false;
-    // 内存压力闸门：空闲内存过低时绝不触发快照保存。保存要把整块 guest 内存
-    // （2~4GB）落盘，宿主本就 <1GB 空闲时会被逼进重度 swap，原本几秒的保存拖成
-    // 十几分钟假死（这正是「装完应用约 12s 后模拟器卡死」的根因）。
-    // 快照只影响下次启动速度 —— 跳过它不丢任何用户数据。graceful failure。
-    const freeRamMB = this._freeMemMB();
-    if (!doctor.snapshotMemorySafe(freeRamMB)) {
-      this.log(`跳过快照保存：宿主空闲内存 ${freeRamMB}MB < ${doctor.SNAPSHOT_MIN_FREE_RAM_MB}MB，`
-        + '避免保存虚拟机状态时宿主重度 swap 卡死（快照只影响启动速度，不影响用户数据）');
+    // 资源闸门（内存 + 磁盘）是所有保存路径的统一后盾。低内存是「装完应用约 12s
+    // 后模拟器卡死」的根因；磁盘将满则会写出半截坏快照、拖垮下次开机。两者都优雅跳过。
+    const guard = this._snapshotResourceCheck();
+    if (!guard.ok) {
+      this.log(`跳过快照保存：${guard.reason}`);
       return false;
     }
     if (!(await this._adbGuestHealthy(adbPath))) {
