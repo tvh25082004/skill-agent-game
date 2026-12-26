@@ -4,6 +4,11 @@ name: Build check (no release)
 # 绝不创建 release / tag，也不发布任何产物给用户 —— 只把 EXE 作为 CI artifact 上传供人工下载核对。
 on:
   workflow_dispatch:
+  # 也可通过推送一个 build-check/** 短期分支来触发（push 事件自动触发，
+  # 不需要 actions:write 的 API dispatch 权限）。不碰 main 的构建行为。
+  push:
+    branches:
+      - 'build-check/**'
 
 jobs:
   build:
