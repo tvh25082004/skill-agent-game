@@ -223,13 +223,25 @@ function chooseProfile({
   port = 5554, adbPort = 5044, overrides = {}, settings = null,
 } = {}) {
   const accelOk = !!(accel && accel.ok);
+  // 先把磁盘余量算出来：弱机判定（下面 autoSave）要用它。
+  const disk = diskMB || freeDiskMB(host.tmp);
   // 3GB 足够 Android 14 与主流应用；再高只会放大内存占用和 quickboot 快照体积
   let memoryMB = clamp(Math.floor((host.totalMB * 0.22) / 256) * 256, 2048, 3072);
   // 「省资源」模式：刷视频/看小说这类轻负载用不到 3G，把上限压到 2G。
   // 直接效果是 qemu 常驻内存少约 1GB、quickboot 快照也小 1GB（磁盘同步受益）。
   // 只有用户没手动指定内存时才收敛，手动值永远优先。
   const rmode = settings && settings.engine && settings.engine.resourceMode;
-  if (rmode === 'save' && !overrides.memoryMB) {
+  // 自动省资源：机器本就吃紧（总内存 ≤6GB / 空闲内存 <3GB / 磁盘余量 <12GB）时，
+  // 即便用户没手动选「省资源」，也按 save 档收敛**自动推导**的内存/核数/分辨率 ——
+  // 否则默认 balanced 会在弱机上把机器拖垮（这正是「卡顿 / 快照把小盘写满」的来源）。
+  // 用户显式选 smooth（要流畅）或手动指定具体值时，永远尊重用户，绝不自动压。
+  const constrained = (host.totalMB > 0 && host.totalMB <= 6144)
+    || (host.freeMB > 0 && host.freeMB < 3072)
+    || (disk > 0 && disk < 12288);
+  // 只在有 settings（真实 App 运行，settings 必然存在）时自动省资源；无 settings 的
+  // 纯硬件档（如重试矩阵的单测）保持原样，避免「核数被提前压到 2」破坏降级重试的区分度。
+  const autoSave = !!settings && constrained && rmode !== 'smooth';
+  if ((rmode === 'save' || autoSave) && !overrides.memoryMB) {
     memoryMB = clamp(memoryMB, 2048, 2048);
   }
   // 物理可用内存不够时下调；Android 14 最低 2G，低于此只能靠 TCG 慢速跑
@@ -252,8 +264,9 @@ function chooseProfile({
   // 用户没手动指定核数时才由轻量模式收敛，手动值永远优先
   const lite = settings ? liteProfile({ host, engine: settings.engine || {} }) : null;
   if (lite && !overrides.cores) cores = Math.min(cores, lite.cores);
+  // 弱机自动省资源：核数也收敛到 2（给 Windows 留核）。手动值优先。
+  if (autoSave && !overrides.cores) cores = Math.min(cores, 2);
 
-  const disk = diskMB || freeDiskMB(host.tmp);
   // /data 容量：应用本体、游戏资源包和它们的「更新包」都占这里，4GB 太容易满
   // （表现就是应用内更新时提示「磁盘空间不足」）。默认按磁盘余量给 6/8GB，
   // 用户也可以直接在设置里指定（改大后下次开机就地扩容，不丢数据）。
@@ -287,7 +300,9 @@ function chooseProfile({
       const h = wantLandscape ? short : long;
       return { w, h, dpi: short <= 540 ? 240 : (short <= 720 ? 320 : 420) };
     })()
-    : lcdFor({ accelOk, landscape: wantLandscape });
+    // 弱机自动省资源：auto 分辨率按「软件档」给 540x960，省 GPU/显存与合成开销。
+    // （用户显式填了分辨率则走上面的分支，这里不干预。）
+    : lcdFor({ accelOk: autoSave ? false : accelOk, landscape: wantLandscape });
 
   return {
     memoryMB,
