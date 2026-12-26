@@ -9,6 +9,7 @@ on:
   push:
     branches:
       - ci-smoke
+      - fix/userdata-integrity
 
 permissions:
   contents: read

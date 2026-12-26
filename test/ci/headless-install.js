@@ -67,8 +67,22 @@ const finish = (code) => {
   const pmPath = (await client.shell(`pm path ${app.package}`)).toString().trim();
   rec('pm path present on device', /package:/.test(pmPath), { pmPath });
 
+  // 数据完整性（真机验证）：写一个 marker 到应用私有数据目录，重装（update）后它必须还在。
+  // 这验证 ApkStart 的 installCached 走的是「保留数据的更新安装」，不会清空用户数据。
+  const MARKER = `apkstart-marker-${Date.now()}`;
+  const writeOut = (await client.shell(
+    `run-as ${app.package} sh -c 'mkdir -p files && printf %s "${MARKER}" > files/marker.txt && cat files/marker.txt'`,
+  )).toString().trim();
+  rec('write marker into app-private data', writeOut.includes(MARKER), { writeOut });
+
   await ins.installCached(client, app);
   rec('reinstall from cached copy', true, {});
+
+  // 关键断言：重装后应用私有数据里的 marker 依然存在（数据未被清空）。
+  const readBack = (await client.shell(
+    `run-as ${app.package} cat files/marker.txt`,
+  )).toString().trim();
+  rec('marker survives update (user data preserved)', readBack.includes(MARKER), { readBack });
 
   await ins.launch(app.package, { onLog: log });
   const pid = (await client.shell(`pidof ${app.package}`)).toString().trim();

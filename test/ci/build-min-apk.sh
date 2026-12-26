@@ -27,7 +27,7 @@ cat > "$WORK/AndroidManifest.xml" <<'EOF'
     package="com.apkstart.citest"
     android:versionCode="1" android:versionName="1.0">
   <uses-sdk android:minSdkVersion="21" android:targetSdkVersion="30"/>
-  <application android:label="ApkStart CI Test" android:hasCode="true">
+  <application android:label="ApkStart CI Test" android:hasCode="true" android:debuggable="true">
     <activity android:name=".MainActivity" android:exported="true">
       <intent-filter>
         <action android:name="android.intent.action.MAIN"/>
