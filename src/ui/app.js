@@ -3106,8 +3106,11 @@ async function fixIssue(issue) {
   setTimeout(refreshStatus, 600);
 }
 
+// 「一键修复」只自动跑**安全**的修复项。会重启虚拟机、引导到破坏性操作，或可能
+// 影响用户数据的项必须由用户单独点、单独确认，绝不在批量里悄悄触发。
+const BULK_FIX_SKIP = new Set(['repairNetwork', 'dataReset', 'disk']);
 async function fixAllIssues(issues) {
-  const fixable = issues.filter((i) => i.fix);
+  const fixable = issues.filter((i) => i.fix && !BULK_FIX_SKIP.has(i.fix));
   for (const i of fixable) {
     // eslint-disable-next-line no-await-in-loop
     await fixIssue(i);

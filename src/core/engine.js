@@ -1644,26 +1644,21 @@ class Runtime {
         onLog(`网络已恢复（${network.ip || ''}），已存好可用快照。`);
         return { ok: true, network, boot: true, wiped: false };
       }
-      // 第 3 步：还没网，只能重置数据了（会丢应用内数据）
-      onLog('仍然没有网络，正在重置安卓数据并重新开机（应用清单会保留，点开时自动重装）…');
-      if (this.vmRunning) await this.stop({ graceful: false }).catch(() => {});
-      // 给上一次的 qemu / netsimd 一点时间退干净，否则 -wipe-data 会撞 AVD 锁
-      await new Promise((r) => setTimeout(r, 2500));
-      this.emulator.forceWipeOnNextStart();
-      const boot2 = await this.ensure({ onLog });
-      if (!boot2 || !boot2.ok) {
-        return { ok: false, error: (boot2 && boot2.error) || t('engine.vmStartFailed'), boot: false, wiped: true };
-      }
-      network = await this.waitForNetwork({ onLog, timeoutMs: 240000 });
-      if (network && network.ok) {
-        // 立刻把「网络正常」的状态存成快照：下次恢复时网卡状态一起还原，
-        // 否则关掉再开又会回到没网状态。
-        try { await this.emulator.saveSnapshotNow(this.adbPath(), { timeout: 90000 }); } catch (_) { /* ignore */ }
-        onLog(`网络已恢复（${network.ip || ''} 网关 ${network.gateway || '可达'}），已存好可用快照。`);
-      } else {
-        onLog('重置后仍未联网。请检查本机网络/防火墙是否拦截了模拟器（netsimd 走本机回环端口）。');
-      }
-      return { ok: !!(network && network.ok), network, boot: true, wiped: true };
+      // 第 3 步：冷启动后仍没网。**绝不**自动 -wipe-data：清数据会丢掉游戏存档/应用内
+      // 数据，而「没网」几乎总是宿主防火墙 / netsimd 回环端口被拦，重置数据根本解决不了，
+      // 白白毁掉用户数据（这正是「游戏自动被清数据」的根因）。
+      // 正确做法：保留 userdata，停机，如实报错，并把「是否重置数据」交回用户显式确认。
+      onLog('仍然没有网络。已保留全部安卓数据（不会清空已装应用与游戏存档）。'
+        + '这通常是本机网络/防火墙拦截了模拟器（netsimd 走回环端口）。'
+        + '若确实需要，可到设置里**手动确认**后再重置数据。');
+      return {
+        ok: false,
+        network,
+        boot: true,
+        wiped: false,
+        needsDataReset: true,
+        error: '网络修复未成功；已保留全部安卓数据。如需重置数据请到设置里手动确认。',
+      };
     } catch (e) {
       return { ok: false, error: e.message };
     }

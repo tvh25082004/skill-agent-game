@@ -598,7 +598,14 @@ class EmulatorEngine {
       }
     }
 
-    // 首次 / 旧版留下的全零占位 / 镜像损坏：全新造一个
+    // 首次 / 旧版留下的全零占位 / 镜像损坏：全新造一个。
+    // 破坏性操作前先备份：若 userdata 非空但校验未通过（可能有数据、只是损坏），
+    // 用改名保留一份，绝不静默删除来掩盖故障（区分「数据丢失」与「全新/占位」）。
+    const PLACEHOLDER_MAX = 2 * 1024 * 1024; // 1MB 全零占位；留点余量
+    if (size > PLACEHOLDER_MAX) {
+      this.log(`userdata 校验未通过但非空（${(size / 1048576).toFixed(0)}MB），重建前先备份以便人工/自动恢复`);
+      this.backupUserdata(avdDir, { reason: 'userdata-corrupt-rebuild' });
+    }
     try {
       fs.rmSync(img, { force: true });
       fs.rmSync(`${img}.qcow2`, { force: true });
@@ -615,6 +622,78 @@ class EmulatorEngine {
       this.log(`重建 userdata 失败：${e.message}`);
       return { ok: false, created: true, error: e.message };
     }
+  }
+
+  /** userdata 相关文件路径（主镜像 / quickboot 差量 / 备份槽）。 */
+  _userdataPaths(avdDir) {
+    const img = path.join(avdDir, 'userdata-qemu.img');
+    return { img, qcow: `${img}.qcow2`, bak: `${img}.bak`, bakQcow: `${img}.qcow2.bak` };
+  }
+
+  /** userdata 是否完好（有 ext4 超级块）。用于区分「快照过期」与「用户数据真的丢了」。 */
+  userdataIntact(avdDir) {
+    const { img } = this._userdataPaths(avdDir);
+    try { if (fs.statSync(img).size <= 0) return false; } catch (_) { return false; }
+    try { return userdata.hasExt4Superblock(img); } catch (_) { return false; }
+  }
+
+  /**
+   * 在任何破坏性操作（-wipe-data / 重建 userdata）之前，用**改名**把当前 userdata 备份到
+   * 一个备份槽。改名在同盘上零额外磁盘开销 —— 对空间紧张的机器（如只剩 9.8GB 的 D 盘）也安全。
+   *
+   * 关键不变量（对应要求「不要用坏快照覆盖好备份」）：绝不用**损坏的当前 userdata**
+   * 去覆盖**已经存在且完好的备份**。
+   *
+   * @returns {{ backed:boolean, keptGoodBackup?:boolean, bak?:string, reason?:string }}
+   */
+  backupUserdata(avdDir, { reason = '' } = {}) {
+    const p = this._userdataPaths(avdDir);
+    let curSize = 0;
+    try { curSize = fs.statSync(p.img).size; } catch (_) { return { backed: false, reason: 'no-userdata' }; }
+    if (curSize <= 0) return { backed: false, reason: 'empty' };
+    const valid = (f) => { try { return userdata.hasExt4Superblock(f); } catch (_) { return false; } };
+    const curValid = valid(p.img);
+    if (fs.existsSync(p.bak) && valid(p.bak) && !curValid) {
+      // 已有完好备份，而当前是坏的 → 保住上一份好备份，不覆盖
+      this.log(`userdata 备份：保留上一份完好备份（当前分区校验未通过，不覆盖）[${reason}]`);
+      return { backed: false, keptGoodBackup: true, bak: p.bak };
+    }
+    try {
+      fs.rmSync(p.bak, { force: true });
+      fs.rmSync(p.bakQcow, { force: true });
+      fs.renameSync(p.img, p.bak);
+      if (fs.existsSync(p.qcow)) { try { fs.renameSync(p.qcow, p.bakQcow); } catch (_) { /* ignore */ } }
+      this.log(`已备份 userdata 以便回滚[${reason}]：${path.basename(p.bak)}${curValid ? '' : '（当前分区校验未通过）'}`);
+      return { backed: true, bak: p.bak };
+    } catch (e) {
+      // 备份失败不代表必须继续破坏：调用方据此决定是否中止，避免「无备份就硬 wipe」。
+      this.log(`备份 userdata 失败：${e.message}`);
+      return { backed: false, reason: e.message };
+    }
+  }
+
+  /** 清理陈旧的 userdata 备份槽（当前分区确认可用后回收磁盘）。 */
+  _pruneUserdataBackup(avdDir) {
+    const p = this._userdataPaths(avdDir);
+    let removed = false;
+    try { if (fs.existsSync(p.bak)) { fs.rmSync(p.bak, { force: true }); removed = true; } } catch (_) { /* ignore */ }
+    try { if (fs.existsSync(p.bakQcow)) fs.rmSync(p.bakQcow, { force: true }); } catch (_) { /* ignore */ }
+    if (removed) this.log('已清理陈旧 userdata 备份（当前分区确认可用）');
+    return removed;
+  }
+
+  /** 把备份槽改回当前 userdata（破坏性操作后开机失败时回滚）。 */
+  rollbackUserdata(avdDir) {
+    const p = this._userdataPaths(avdDir);
+    if (!fs.existsSync(p.bak)) return false;
+    try {
+      fs.rmSync(p.img, { force: true });
+      fs.rmSync(p.qcow, { force: true });
+      fs.renameSync(p.bak, p.img);
+      if (fs.existsSync(p.bakQcow)) { try { fs.renameSync(p.bakQcow, p.qcow); } catch (_) { /* ignore */ } }
+      this.log('已回滚 userdata 到破坏性操作前的备份');
+      return true;
+    } catch (e) { this.log(`回滚 userdata 失败：${e.message}`); return false; }
   }
 
   /** emulator 自带 qemu-img.exe：把原始镜像文件撑到目标大小（稀疏，瞬间完成）
@@ -1402,8 +1481,18 @@ class EmulatorEngine {
       // eslint-disable-next-line no-await-in-loop
       const forceWipe = !!this._forceWipe;
       this._forceWipe = false;
+      const willWipe = !!(plan.wipe || avd.wipePending || forceWipe);
+      // 破坏性 -wipe-data 之前先备份 userdata（改名，零额外磁盘），并记下已备份的 AVD 目录，
+      // 以便本次 start() 整体失败时回滚，避免「镜像/换盘误判 → wipe → 数据没了还开不起来」。
+      this._wipeBackupDir = null;
+      if (willWipe) {
+        const r = this.backupUserdata(avd.avdDir, {
+          reason: forceWipe ? 'force-wipe' : (avd.wipePending ? 'image-change-wipe' : 'plan-wipe'),
+        });
+        if (r.backed || r.keptGoodBackup) this._wipeBackupDir = avd.avdDir;
+      }
       // _coldBoot 只对这次 spawn 生效，避免之后每次开机都退化成长时间冷启动
-      this.spawnOnce({ ...plan, wipe: plan.wipe || avd.wipePending || forceWipe }, { headless, onLog, logFile });
+      this.spawnOnce({ ...plan, wipe: willWipe }, { headless, onLog, logFile });
       this._coldBoot = false;
 
       // 参数错误 / DLL 缺失会立刻退出
@@ -1500,6 +1589,10 @@ class EmulatorEngine {
         if (network && !network.ok) {
           onLog(t('emulator.boot.noNetwork'));
         }
+        // 开机成功：本轮没 wipe → 当前 userdata 确认可用，回收上一次 wipe 留下的陈旧备份；
+        // 本轮是 wipe → 保留备份供用户回滚。无论哪种，都不再需要「失败回滚」标记。
+        if (!willWipe) { try { this._pruneUserdataBackup(avd.avdDir); } catch (_) { /* ignore */ } }
+        this._wipeBackupDir = null;
         return {
           ok: true, serial: this.serial, port, accel: accelInfo, logFile,
           profile, attempts: this.attempts, bootMs, quickBoot: true, network,
@@ -1519,6 +1612,12 @@ class EmulatorEngine {
       await this.killAttempt();
     }
 
+    // 所有方案都没起来。如果本次曾为了某一轮而 -wipe-data 备份过 userdata，
+    // 现在回滚：否则用户会落到「数据被清了，机器还开不起来」最坏的两头空。
+    if (this._wipeBackupDir) {
+      try { this.rollbackUserdata(this._wipeBackupDir); } catch (_) { /* ignore */ }
+      this._wipeBackupDir = null;
+    }
     const d = this.lastDiagnosis || doctor.diagnose(this.recentLog(120));
     const report = doctor.writeReport({
       dataDir: store.DATA_DIR, profile, logLines: this.recentLog(300),

@@ -1457,14 +1457,17 @@ const { AdbClient, friendlyInstallError, friendlyLaunchError } = require('../src
       .join('\n');
     assert(!/cmd wifi connect-network/.test(emuCode), 'shell 没有 connect-network 权限，不能用它');
 
-    // 修复必须从轻到重：先重连，再冷启动，最后才清数据
+    // 修复从轻到重：先重连 Wi-Fi，再冷启动。但**绝不自动清数据**：
+    // 修网失败几乎都是宿主防火墙/回环端口被拦，清数据根本解决不了，只会白白毁掉
+    // 游戏存档与应用内数据（这是「游戏自动被清数据」的根因，已修）。
     const repair = engineJs.slice(engineJs.indexOf('async repairNetwork'));
-    const repairBody = repair.slice(0, repair.indexOf('async ', 10) > 0 ? undefined : undefined);
+    const repairBody = repair.slice(0, repair.indexOf('\n  dispose('));
     assert(/repairWifi/.test(repairBody), 'repairNetwork 应先尝试轻量的 Wi-Fi 重连');
-    const wifiAt = repairBody.indexOf('repairWifi');
-    const wipeAt = repairBody.indexOf('forceWipeOnNextStart');
-    assert(wifiAt > -1 && wipeAt > -1 && wifiAt < wipeAt,
-      '顺序必须是：先重连 Wi-Fi，最后才重置数据（不能一上来就清用户数据）');
+    assert(/forceColdBootOnNextStart/.test(repairBody), 'repairNetwork 应有冷启动这一步（非破坏性）');
+    assert(!/forceWipeOnNextStart/.test(repairBody),
+      'repairNetwork 绝不允许自动 -wipe-data（修网失败必须保留用户数据）');
+    assert(/needsDataReset/.test(repairBody),
+      '修网失败应返回 needsDataReset，由用户显式确认后才能重置数据');
 
     // ensureNetwork 也要先试轻量修复，别直接冷启动
     const ensure = engineJs.slice(engineJs.indexOf('async ensureNetwork'));
