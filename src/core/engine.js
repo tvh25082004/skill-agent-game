@@ -1339,7 +1339,9 @@ class Runtime {
       // （用户说的「平板模式软件总是 90 度躺着」）。这里每轮巡检读一次真实状态，
       // 只有在**确实不一致**时才纠正，正常情况零写入。
       await this._healOrientation().catch(() => {});
-      const limit = (s.engine.idleShutdownMinutes || 0) * 60000;
+      // 弱机上默认 15 分钟空闲自动关机会缩短到 5 分钟，尽早把虚拟机的 ~2GB 内存还给系统
+      // （用户显式改过的值一律尊重）。详见 doctor.effectiveIdleMinutes。
+      const limit = doctor.effectiveIdleMinutes(s.engine.idleShutdownMinutes) * 60000;
       if (!limit) return;
       // 接管来的模拟器没有本地 proc 句柄，vmRunning 会是 false：
       // 以前这里直接 return，导致容器永不回收。改成同时看 adb 是否在线。

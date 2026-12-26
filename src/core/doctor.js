@@ -43,6 +43,21 @@ function hostInfo() {
   };
 }
 
+/**
+ * 弱机上「空闲自动关机」的有效分钟数：机器内存吃紧（总内存 ≤6GB 或当前空闲 <3GB）
+ * 且用户仍用默认 15 分钟时，缩短到 5 分钟，尽早回收虚拟机那 ~2GB 内存 —— 不用应用时
+ * 占用接近 0，这才是「跑得最轻」。用户显式改过（任何非 15 的值，含更长或关掉=0）一律尊重。
+ * 纯函数，便于单测。
+ */
+function effectiveIdleMinutes(configured, host = hostInfo()) {
+  const c = Number(configured);
+  if (!Number.isFinite(c) || c <= 0) return 0; // 0 = 用户关掉自动关机，尊重
+  const tight = (host.totalMB > 0 && host.totalMB <= 6144)
+    || (host.freeMB > 0 && host.freeMB < 3072);
+  if (tight && c === 15) return 5;
+  return c;
+}
+
 /** 本机当前可用物理内存（MB）；取不到返回 0 */
 function freeMemMB() {
   try { return Math.round(os.freemem() / 1048576); } catch (_) { return 0; }
@@ -650,6 +665,7 @@ function vcRedistOk() {
 
 module.exports = {
   hostInfo, freeDiskMB, freeMemMB, snapshotMemorySafe, SNAPSHOT_MIN_FREE_RAM_MB,
+  effectiveIdleMinutes,
   isAsciiPath, shortPath, lcdFor, liteProfile,
   versionNumbers, gpuCandidates, detectGpuVendor, gpuVendorOf, chooseProfile, planVariants,
   overridesFromSettings, autoProfile,

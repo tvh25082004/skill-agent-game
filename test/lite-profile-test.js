@@ -79,6 +79,22 @@ test('弱机档的重试矩阵仍 ≥3 档、有软件兜底、末档不清数�
   assert(v[v.length - 1].snapshot === false, '末档应冷启动（不加载快照）');
 });
 
+console.log('\n[effectiveIdleMinutes] 弱机更快回收虚拟机内存');
+
+test('弱机 + 默认15分钟 → 缩短到 5 分钟', () => {
+  assert(doctor.effectiveIdleMinutes(15, weak) === 5, '弱机默认应缩短到 5');
+});
+test('强机 + 默认15分钟 → 保持 15', () => {
+  assert(doctor.effectiveIdleMinutes(15, strong) === 15, '强机不应缩短');
+});
+test('弱机 + 用户显式改过的值 → 尊重（不缩短）', () => {
+  assert(doctor.effectiveIdleMinutes(30, weak) === 30, '显式 30 应被尊重');
+  assert(doctor.effectiveIdleMinutes(10, weak) === 10, '显式 10 应被尊重');
+});
+test('关闭自动关机(0) → 保持 0（不自作主张开启）', () => {
+  assert(doctor.effectiveIdleMinutes(0, weak) === 0, '0 应保持关闭');
+});
+
 console.log(`\n${results.join('\n')}`);
 console.log(`\n弱机自动省资源回归：${passed} 通过，${failed} 失败`);
 if (failed > 0) process.exit(1);
