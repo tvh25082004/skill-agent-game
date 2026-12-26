@@ -22,7 +22,8 @@ if ($ok) {
   $t1 = Get-Date
   while (((Get-Date) - $t1).TotalMinutes -lt 6) {
     Start-Sleep 5
-    $s = (& $adb -P 5044 devices | Select-String '^(emulator-\d+)\s+device' | Select-Object -First 1).Matches.Groups[1].Value
+    $m = & $adb -P 5044 devices | Select-String '^(emulator-\d+)\s+device' | Select-Object -First 1
+    $s = if ($m) { $m.Matches[0].Groups[1].Value } else { '' }
     if ($s) { $p = & $adb -P 5044 -s $s shell pidof $pkg; if ($p) { $run = $true; break } }
   }
   Start-Sleep 25; Shot 'after-launch'
@@ -32,5 +33,7 @@ if ($ok) {
   & $adb -P 5044 -s $s shell screencap -p /sdcard/s.png; & $adb -P 5044 -s $s pull /sdcard/s.png out/android.png
 }
 Get-ChildItem $data -File | Where-Object Extension -in '.log', '.json' | Copy-Item -Destination out
-Get-Content "$data\app.log" -Tail 60 -Encoding utf8
+Get-ChildItem $env:APPDATA, $env:LOCALAPPDATA, $env:TEMP -Recurse -Filter app.log -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName; Copy-Item $_.FullName out; Get-Content $_.FullName -Tail 80 -Encoding utf8 }
+$o = (Get-Content "$data\apps.json" -Raw | ConvertFrom-Json).apps[0].orientation; "ORIENTATION=$o"
+if ($o -ne 'landscape') { exit 1 }
 if (-not $run) { exit 1 }

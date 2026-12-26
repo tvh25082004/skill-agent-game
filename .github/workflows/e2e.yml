@@ -10,11 +10,11 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
-      - name: Download the published 0.6.8 build
+      - name: Download the published 0.6.9 build
         shell: pwsh
         env: { GH_TOKEN: '${{ github.token }}' }
         run: |
-          gh release download v0.6.8 -R ${{ github.repository }} -p '*portable.zip'
+          gh release download v0.6.9 -R ${{ github.repository }} -p '*portable.zip'
           7z x -y -oC:\as (Get-Item *portable.zip) | Select-Object -Last 3
       - name: Open the app and take a screenshot
         shell: pwsh
