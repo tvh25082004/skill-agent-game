@@ -37,21 +37,23 @@ jobs:
           $out = "dist/ApkStart-win64-portable"
           $exe = (Resolve-Path "$out/ApkStart.exe").Path
           $ws  = (Get-Location).Path
+          # 注意：PowerShell 函数会把所有落到成功流的输出当作返回值。这里只用 Write-Host
+          # 打印诊断（不进成功流），把退出码放进 $script:ec，避免把日志混进返回值。
           function Run-Smoke([string[]]$extra, [string]$tag) {
             $so = Join-Path $ws "smoke-$tag-stdout.log"
             $se = Join-Path $ws "smoke-$tag-stderr.log"
-            $args = @('--smoke', (Join-Path $ws "$tag.png")) + $extra
-            Write-Host "launch: ApkStart.exe $($args -join ' ')"
-            $p = Start-Process -FilePath $exe -ArgumentList $args -WorkingDirectory $out -PassThru `
+            $a = @('--smoke', (Join-Path $ws "$tag.png")) + $extra
+            Write-Host "launch: ApkStart.exe $($a -join ' ')"
+            $p = Start-Process -FilePath $exe -ArgumentList $a -WorkingDirectory $out -PassThru `
                    -RedirectStandardOutput $so -RedirectStandardError $se
             if (-not $p.WaitForExit(120000)) { Write-Host "TIMEOUT ($tag) -> kill"; try { $p.Kill() } catch {}; Start-Sleep 2 }
-            "exitcode[$tag]=$($p.ExitCode)"
-            if (Test-Path $so) { Write-Host "--- stdout[$tag] ---"; Get-Content $so }
-            if (Test-Path $se) { Write-Host "--- stderr[$tag] ---"; Get-Content $se }
-            return $p.ExitCode
+            Write-Host "exitcode[$tag]=$($p.ExitCode)"
+            if (Test-Path $so) { Write-Host "--- stdout[$tag] ---"; Get-Content $so | ForEach-Object { Write-Host $_ } }
+            if (Test-Path $se) { Write-Host "--- stderr[$tag] ---"; Get-Content $se | ForEach-Object { Write-Host $_ } }
+            $script:ec = [int]$p.ExitCode
           }
-          $c1 = Run-Smoke @() 'main'
-          $c2 = Run-Smoke @('--settings') 'settings'
+          Run-Smoke @() 'main';            $c1 = $script:ec
+          Run-Smoke @('--settings') 'settings'; $c2 = $script:ec
 
           # 收集 app.log（%APPDATA%\apkstart\logs\app.log）
           $log = Join-Path $env:APPDATA 'apkstart/logs/app.log'
@@ -144,12 +146,17 @@ jobs:
           force-avd-creation: false
           emulator-options: -no-window -no-snapshot -noaudio -no-boot-anim -camera-back none -gpu swiftshader_indirect
           disable-animations: true
+          # 注意：此 script 由 /bin/sh(dash) 执行，不能用 bash 专有语法(PIPESTATUS 等)。
+          # 关键：ApkStart 的 AdbClient 默认用专用 adb server 端口 5044(见 adb.js)，
+          # 而模拟器注册在默认的 5037 上 —— 必须显式把 ANDROID_ADB_SERVER_PORT 设回 5037，
+          # 否则 AdbClient 另起一个 5037 之外的 server，看到的设备是 offline。
           script: |
             adb devices
             adb shell getprop ro.product.cpu.abilist
             set +e
-            ADB_PATH=adb node test/ci/headless-install.js "$GITHUB_WORKSPACE/min.apk" emulator-5554 "$GITHUB_WORKSPACE/install-report.json" | tee "$GITHUB_WORKSPACE/install.log"
-            rc=${PIPESTATUS[0]}
+            ANDROID_ADB_SERVER_PORT=5037 ADB_PATH=adb node test/ci/headless-install.js "$GITHUB_WORKSPACE/min.apk" emulator-5554 "$GITHUB_WORKSPACE/install-report.json" > "$GITHUB_WORKSPACE/install.log" 2>&1
+            rc=$?
+            cat "$GITHUB_WORKSPACE/install.log"
             adb logcat -d > "$GITHUB_WORKSPACE/logcat-full.txt" 2>&1 || true
             echo "headless-install exit=$rc"
             exit $rc
