@@ -51,15 +51,15 @@ const IMG_RE = /\.(png|webp|jpe?g)$/i;
 
 // ---- 屏幕方向 ----
 // AndroidManifest 里 android:screenOrientation 是一个枚举整数：
-//   0 unspecified / 1 portrait / 2 landscape / 3 sensor / 4 sensorLandscape
-//   5 sensorPortrait / 6 reverseLandscape / 7 reversePortrait / 8 behind
-//   9 nosensor / 10 user / 11 fullSensor / 12 userLandscape / 13 userPortrait
-//   14 fullUser / 15 locked
+//   -1 unspecified / 0 landscape / 1 portrait / 2 user / 3 behind / 4 sensor
+//   5 nosensor / 6 sensorLandscape / 7 sensorPortrait / 8 reverseLandscape
+//   9 reversePortrait / 10 fullSensor / 11 userLandscape / 12 userPortrait
+//   13 fullUser / 14 locked
 // 只有「明确钉死某一方向」的才计入统计；sensor / fullSensor / user / unspecified
 // 这些会跟随重力，必须由运行时的物理面板决定，统计时必须跳过，否则每个应用都会
 // 被算成「方向未定」。
-const ORI_PORTRAIT = new Set([1, 5, 7, 13]);
-const ORI_LANDSCAPE = new Set([2, 4, 6, 12]);
+const ORI_PORTRAIT = new Set([1, 7, 9, 12]);
+const ORI_LANDSCAPE = new Set([0, 6, 8, 11]);
 
 /**
  * 判断一个应用「天然」是竖屏还是横屏。
@@ -82,7 +82,8 @@ function detectOrientation(acts, launcher) {
   let landscape = 0;
   for (const a of acts) {
     const raw = attrValue(a, 'screenOrientation');
-    const v = typeof raw === 'number' ? raw : Number(raw);
+    // 0 就是 landscape：没声明时绝不能让 Number(null) 变成 0
+    const v = raw == null || raw === '' ? NaN : Number(raw);
     const weight = a === launcher ? 4 : 1;
     if (ORI_PORTRAIT.has(v)) portrait += weight;
     else if (ORI_LANDSCAPE.has(v)) landscape += weight;

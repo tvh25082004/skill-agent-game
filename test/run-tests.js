@@ -193,23 +193,25 @@ console.log('\n[合成 APK：axml + apk 全链路]');
   test('屏幕方向：按 Activity 声明统计出应用天然方向', () => {
     // 红果那种「几十个 portrait + 一个 sensor 启动页」→ portrait
     const hongguo = [
-      act('SplashActivity', 3), act('MainActivity', 1), act('ReaderActivity', 3),
+      act('SplashActivity', 4), act('MainActivity', 1), act('ReaderActivity', 4),
       act('WebActivity', 1), act('DetailActivity', 1),
     ];
     assert(detectOrientation(hongguo, hongguo[0]) === 'portrait', '多数声明 portrait 要判成竖屏');
     // 墨读那种单 Activity 明确 landscape
-    const modu = [act('MainActivity', 2)];
+    const modu = [act('MainActivity', 0)];
     assert(detectOrientation(modu, modu[0]) === 'landscape', '单 landscape 活动要判成横屏');
     // 全 sensor / 全 unspecified → 无法判断，交给设置
-    const sensorOnly = [act('A', 3), act('B', 11), act('C', 0), act('D', 14)];
+    const sensorOnly = [act('A', 4), act('B', 10), act('C', -1), act('D', 13), act('E', 2)];
     assert(detectOrientation(sensorOnly, sensorOnly[0]) === null, '全跟随重力时应返回 null');
     assert(detectOrientation([act('A', null)], null) === null, '没声明方向时返回 null');
     // 启动 Activity 加权：它决定用户看到的第一个画面
-    const launcherWins = [act('Launcher', 2), act('P1', 1), act('P2', 1), act('P3', 1)];
+    const launcherWins = [act('Launcher', 0), act('P1', 1), act('P2', 1), act('P3', 1)];
     assert(detectOrientation(launcherWins, launcherWins[0]) === 'landscape', '启动 Activity 方向要加权');
     // reversePortrait / userLandscape 这类也要归到正确的一边
-    assert(detectOrientation([act('A', 7)], null) === 'portrait', 'reversePortrait 属于竖屏');
-    assert(detectOrientation([act('A', 12)], null) === 'landscape', 'userLandscape 属于横屏');
+    assert(detectOrientation([act('A', 9)], null) === 'portrait', 'reversePortrait 属于竖屏');
+    assert(detectOrientation([act('A', 11)], null) === 'landscape', 'userLandscape 属于横屏');
+    assert(detectOrientation([act('A', 6)], null) === 'landscape', 'sensorLandscape 属于横屏');
+    assert(detectOrientation([act('A', 12)], null) === 'portrait', 'userPortrait 属于竖屏');
   });
 }
 
