@@ -15,6 +15,10 @@ jobs:
   build:
     name: 构建便携版并发布
     runs-on: windows-latest
+    # 只有「标签引用」才发版：tag 推送 ref_type=tag；workflow_dispatch 也必须选一个 tag
+    # 来跑（Actions 界面里选 tag）。防止误在 main 上手动 dispatch —— 那样 github.ref_name
+    # 是 "main"，下面会拼出 "vmain" 并真的 gh release create 一个垃圾 release/tag。
+    if: github.ref_type == 'tag'
 
     steps:
       - uses: actions/checkout@v4

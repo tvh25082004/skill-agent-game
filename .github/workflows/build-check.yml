@@ -1,0 +1,72 @@
+name: Build check (no release)
+
+# 仅用于在真实 Windows runner 上验证「能装依赖 + 跑测试 + 打出便携版 EXE」，
+# 绝不创建 release / tag，也不发布任何产物给用户 —— 只把 EXE 作为 CI artifact 上传供人工下载核对。
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: 构建便携版（仅验证，不发布）
+    runs-on: windows-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      # 用 npm ci（锁定依赖、可复现），不用 --force。
+      # 打便携版需要 Electron 二进制（pack.js 从 node_modules/electron/dist 复制），
+      # 所以这里不设 ELECTRON_SKIP_BINARY_DOWNLOAD。
+      - name: 安装依赖（含 Electron 运行时）
+        run: npm ci
+
+      - name: 运行测试
+        run: npm test
+
+      - name: 打包便携版
+        run: npm run pack
+
+      - name: 核对产物（EXE / 结构 / 运行时依赖）
+        shell: pwsh
+        run: |
+          $out = "dist/ApkStart-win64-portable"
+          if (-not (Test-Path $out)) { Write-Error "没有产出 $out"; exit 1 }
+          $exe = Join-Path $out "ApkStart.exe"
+          if (-not (Test-Path $exe)) { Write-Error "没有 ApkStart.exe"; exit 1 }
+          $exeItem = Get-Item $exe
+          "ApkStart.exe 大小 = {0:N0} 字节 ({1:N1} MB)" -f $exeItem.Length, ($exeItem.Length/1MB)
+          # 校验是合法 PE（开头 'MZ'）
+          $fs = [System.IO.File]::OpenRead($exe)
+          $b = New-Object byte[] 2; [void]$fs.Read($b,0,2); $fs.Close()
+          if (-not ($b[0] -eq 0x4D -and $b[1] -eq 0x5A)) { Write-Error "ApkStart.exe 不是合法 PE"; exit 1 }
+          "PE 头 MZ 校验: OK"
+          # 运行时依赖必须在包里（否则镜像解压会 Cannot find module '@napi-rs/lzma'）
+          foreach ($p in @(
+            "$out/resources/app/src/main.js",
+            "$out/resources/app/package.json",
+            "$out/resources/app/node_modules/@napi-rs/lzma",
+            "$out/VERSION.txt"
+          )) {
+            if (-not (Test-Path $p)) { Write-Error "缺少 $p"; exit 1 }
+            "存在: $p"
+          }
+          # 整包体积
+          $total = (Get-ChildItem -Recurse $out | Measure-Object -Property Length -Sum).Sum
+          "便携版整包 = {0:N1} MB" -f ($total/1MB)
+          Get-Content "$out/VERSION.txt"
+          # 确认未误带完整运行时（轻量版不应有 resources/runtime）
+          if (Test-Path "$out/resources/runtime") { Write-Error "轻量版不该包含 resources/runtime"; exit 1 }
+          "轻量版结构确认: 无内置 runtime (首启动按需下载)"
+
+      - name: 上传 EXE 作为 CI artifact（不发布到 release）
+        uses: actions/upload-artifact@v4
+        with:
+          name: ApkStart-win64-portable-exe
+          path: |
+            dist/ApkStart-win64-portable/ApkStart.exe
+            dist/ApkStart-win64-portable/VERSION.txt
+          if-no-files-found: error
